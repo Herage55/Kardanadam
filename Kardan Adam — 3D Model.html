@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kardan Adam — 3D Model</title>
+<meta name="claude:search" content="Interactive 3D model of a snowman reconstructed from seven night photos: two-tier snow body, grass hair, twig arms, dirt eyes, straw-tooth mouth and an optional cigarette. Drag to rotate, scroll to zoom.">
+<style>
+:root{color-scheme:dark;--ink:#e6edf3;--muted:#8b98a5;--btn:#17202b;--btnb:#2c3a4a}
+html,body{margin:0;height:100%;background:#0d1117;overflow:hidden;font-family:Georgia,"Times New Roman",serif;color:var(--ink)}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+.top{position:fixed;left:0;right:0;top:env(safe-area-inset-top,0px);padding:16px 18px;pointer-events:none}
+h1{margin:0;font-size:22px;font-weight:600}
+p.hint{margin:6px 0 0;color:var(--muted);font-size:13px;line-height:1.5}
+.bar{position:fixed;left:0;right:0;bottom:env(safe-area-inset-bottom,0px);padding:14px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+button{font:inherit;font-size:14px;color:var(--ink);background:var(--btn);border:1px solid var(--btnb);border-radius:8px;padding:9px 14px;cursor:pointer}
+button[aria-pressed="true"]{background:#24402f;border-color:#4f7d5e}
+button:focus-visible{outline:2px solid #8fb8ff;outline-offset:2px}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>Kardan Adam</h1>
+  <p class="hint">Sürükle: döndür · Tekerlek: yakınlaştır</p>
+</div>
+<div class="bar">
+  <button id="auto" aria-pressed="false">Otomatik döndür</button>
+  <button id="cig" aria-pressed="true">Sigara</button>
+  <button id="reset">Sıfırla</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d1117);
+scene.fog = new THREE.Fog(0x0d1117, 9, 18);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const camera = new THREE.PerspectiveCamera(40, innerWidth/innerHeight, 0.1, 100);
+const target = new THREE.Vector3(0, 1.25, 0);
+const view = {theta:0.35, phi:1.45, r:6.5};
+function updateCamera(){
+  camera.position.set(
+    target.x + view.r*Math.sin(view.phi)*Math.sin(view.theta),
+    target.y + view.r*Math.cos(view.phi),
+    target.z + view.r*Math.sin(view.phi)*Math.cos(view.theta));
+  camera.lookAt(target);
+}
+
+// Işıklar: gece sahnesi, sol üstten sıcak anahtar ışık + mavi kenar ışığı
+scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x202830, 0.9));
+const key = new THREE.DirectionalLight(0xfff1dc, 1.6);
+key.position.set(3, 6, 4);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, {left:-3, right:3, top:4, bottom:-1, near:1, far:20});
+key.shadow.camera.updateProjectionMatrix();
+scene.add(key);
+const rim = new THREE.DirectionalLight(0x88aaff, 0.6);
+rim.position.set(-4, 3, -5);
+scene.add(rim);
+
+// Malzemeler
+const snowMat  = new THREE.MeshStandardMaterial({color:0xf2f6fa, roughness:0.85});
+const grassMats = [0x7fa04a, 0x9bb35a, 0xa8895a, 0x8c7048]
+  .map(c => new THREE.MeshStandardMaterial({color:c, roughness:0.7}));
+const dirtMat  = new THREE.MeshStandardMaterial({color:0x6b5238, roughness:1});
+const darkMat  = new THREE.MeshStandardMaterial({color:0x1a120b, roughness:1});
+const strawMat = new THREE.MeshStandardMaterial({color:0xd8c48e, roughness:0.6});
+const twigMat  = new THREE.MeshStandardMaterial({color:0x6f5a3c, roughness:0.9});
+const cigMat   = new THREE.MeshStandardMaterial({color:0xf5f5f5});
+const emberMat = new THREE.MeshStandardMaterial({color:0xd0402a, emissive:0x601000});
+
+const up = new THREE.Vector3(0, 1, 0);
+
+// Kar yüzeyine düzensizlik ekleyen küre
+function snowBlob(r, sx, sy, sz, x, y, z, seed){
+  const g = new THREE.SphereGeometry(r, 40, 28);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++){
+    const x0 = p.getX(i), y0 = p.getY(i), z0 = p.getZ(i);
+    const n = Math.sin(x0*9 + seed)*Math.cos(y0*7 - seed*0.7) + Math.sin(z0*11 + y0*5)*0.5;
+    const k = 1 + 0.035*n;
+    p.setXYZ(i, x0*k, y0*k, z0*k);
+  }
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, snowMat);
+  m.scale.set(sx, sy, sz);
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  return m;
+}
+
+const fig = new THREE.Group();
+scene.add(fig);
+fig.rotation.z = -0.05;
+
+// Gövde: alt büyük kütle, üst gövde, kafa
+fig.add(snowBlob(0.66, 1.05, 0.82, 0.92, 0, 0.54, 0, 1));
+fig.add(snowBlob(0.5, 0.98, 1.0, 0.86, 0, 1.58, 0.02, 2));
+fig.add(snowBlob(0.42, 0.9, 1.08, 0.95, 0, 2.5, 0.03, 4));
+
+// Burun: aşağı eğik kar konisi
+const nose = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.4, 16), snowMat);
+nose.rotation.x = Math.PI/2 + 0.3;
+nose.position.set(0, 2.38, 0.5);
+nose.castShadow = true;
+fig.add(nose);
+
+// Kir gözler
+function dirtClump(x, y, z){
+  const m = new THREE.Mesh(new THREE.DodecahedronGeometry(0.075), dirtMat);
+  m.scale.set(1.2, 0.9, 0.5);
+  m.position.set(x, y, z);
+  m.rotation.set(0.3, 0.5, 0.2);
+  fig.add(m);
+}
+dirtClump(-0.15, 2.56, 0.36);
+dirtClump(0.17, 2.6, 0.34);
+
+// Ağız: koyu yarık ve saman dişler
+const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.07, 0.06), darkMat);
+mouth.position.set(0, 2.18, 0.31);
+fig.add(mouth);
+for (let i = 0; i < 6; i++){
+  const t = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.1, 5), strawMat);
+  t.position.set(-0.13 + i*0.052, 2.14, 0.34);
+  t.rotation.x = -0.2;
+  fig.add(t);
+}
+
+// Sigara (açılıp kapatılabilir)
+const cig = new THREE.Group();
+cig.position.set(0.12, 2.15, 0.34);
+cig.rotation.set(-0.25, 0.3, 0);
+const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.3, 12), cigMat);
+stick.rotation.x = Math.PI/2;
+stick.position.z = 0.15;
+const ember = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 6), emberMat);
+cig.add(stick, ember);
+fig.add(cig);
+
+// Saç: kuru ve yeşil çimen tutamları
+const hairRnd = (() => { let s = 7; return () => (s = (s*16807) % 2147483647) / 2147483647; })();
+for (let i = 0; i < 150; i++){
+  const phi = hairRnd() * 1.9;
+  const th  = hairRnd() * Math.PI * 2;
+  const dir = new THREE.Vector3(Math.sin(phi)*Math.cos(th), Math.cos(phi), Math.sin(phi)*Math.sin(th));
+  if (dir.z > 0.55 && hairRnd() < 0.8) continue;
+  const pos = new THREE.Vector3(0, 2.5, 0.03).add(
+    new THREE.Vector3(dir.x*0.37, dir.y*0.44, dir.z*0.39));
+  const d = dir.clone().multiplyScalar(0.5).add(new THREE.Vector3(0, -0.6, 0))
+    .add(new THREE.Vector3((hairRnd()-0.5)*0.2, 0, (hairRnd()-0.5)*0.2)).normalize();
+  const L = 0.35 + hairRnd() * 0.35;
+  const s = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.011, L, 5),
+    grassMats[i % grassMats.length]);
+  s.position.copy(pos).add(d.clone().multiplyScalar(L/2));
+  s.quaternion.setFromUnitVectors(up, d);
+  s.castShadow = true;
+  fig.add(s);
+}
+
+// Kol olarak dal parçaları
+function twig(a, b, r){
+  const d = new THREE.Vector3().subVectors(b, a);
+  const L = d.length();
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r*0.6, r, L, 6), twigMat);
+  m.position.copy(a).add(b).multiplyScalar(0.5);
+  m.quaternion.setFromUnitVectors(up, d.normalize());
+  m.castShadow = true;
+  fig.add(m);
+}
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+twig(V(-0.42, 1.7, 0.05), V(-1.25, 1.95, 0.2), 0.022);
+twig(V(-1.25, 1.95, 0.2), V(-1.45, 2.15, 0.3), 0.01);
+twig(V(0.45, 1.75, 0.02), V(1.2, 2.0, -0.1), 0.02);
+twig(V(1.2, 2.0, -0.1), V(1.4, 1.85, -0.05), 0.01);
+
+// Zemin: çamurlu toprak ve kar lekeleri
+const ground = new THREE.Mesh(new THREE.CircleGeometry(3.2, 64),
+  new THREE.MeshStandardMaterial({color:0x2a2620, roughness:1}));
+ground.rotation.x = -Math.PI/2;
+ground.receiveShadow = true;
+scene.add(ground);
+for (let i = 0; i < 12; i++){
+  const a = hairRnd() * Math.PI * 2, rr = 1.5 + hairRnd() * 1.6;
+  const patch = new THREE.Mesh(new THREE.SphereGeometry(0.3 + hairRnd()*0.3, 16, 8), snowMat);
+  patch.scale.y = 0.25;
+  patch.position.set(Math.cos(a)*rr, 0.05, Math.sin(a)*rr);
+  patch.receiveShadow = true;
+  scene.add(patch);
+}
+
+// Arka plan: tuğla duvar dokusu
+function brickTexture(){
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#8a8078';
+  g.fillRect(0, 0, 512, 256);
+  for (let row = 0; row < 16; row++){
+    const off = row % 2 ? 32 : 0;
+    for (let col = -1; col < 8; col++){
+      g.fillStyle = `hsl(${12 + hairRnd()*6}, ${45 + hairRnd()*10}%, ${26 + hairRnd()*8}%)`;
+      g.fillRect(col*64 + off + 1, row*16 + 1, 62, 14);
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(2, 1);
+  return t;
+}
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(12, 6),
+  new THREE.MeshStandardMaterial({map:brickTexture(), roughness:1}));
+wall.position.set(0, 3, -1.6);
+wall.receiveShadow = true;
+scene.add(wall);
+
+// Kamera kontrolü: sürükle ve kaydır
+const cv = renderer.domElement;
+let drag = null, autoRot = false;
+cv.addEventListener('pointerdown', e => { drag = {x:e.clientX, y:e.clientY}; cv.setPointerCapture(e.pointerId); });
+cv.addEventListener('pointermove', e => {
+  if (!drag) return;
+  view.theta -= (e.clientX - drag.x) * 0.008;
+  view.phi = Math.min(2.3, Math.max(0.2, view.phi - (e.clientY - drag.y) * 0.008));
+  drag = {x:e.clientX, y:e.clientY};
+});
+const endDrag = () => drag = null;
+cv.addEventListener('pointerup', endDrag);
+cv.addEventListener('pointercancel', endDrag);
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  view.r = Math.min(12, Math.max(2.5, view.r + e.deltaY * 0.004));
+}, {passive:false});
+
+const autoBtn = document.getElementById('auto');
+autoBtn.onclick = () => { autoRot = !autoRot; autoBtn.setAttribute('aria-pressed', autoRot); };
+const cigBtn = document.getElementById('cig');
+cigBtn.onclick = () => { cig.visible = !cig.visible; cigBtn.setAttribute('aria-pressed', cig.visible); };
+document.getElementById('reset').onclick = () => { view.theta = 0.35; view.phi = 1.45; view.r = 6.5; };
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+function animate(){
+  requestAnimationFrame(animate);
+  if (autoRot) view.theta += 0.004;
+  updateCamera();
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
