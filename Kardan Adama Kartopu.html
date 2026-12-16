@@ -1,0 +1,1182 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kardan Adama Kartopu</title>
+<meta name="claude:search" content="3D snowball throwing game against a snowman built from night photos. Aim by pointer, release to throw. Hits melt the snowman and knock its grass-haired head off.">
+<style>
+:root{color-scheme:dark;--ink:#e6edf3;--muted:#8b98a5;--btn:#17202b;--btnb:#2c3a4a}
+html,body{margin:0;height:100%;background:#0d1117;overflow:hidden;font-family:Georgia,"Times New Roman",serif;color:var(--ink)}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+.top{position:fixed;left:0;right:0;top:env(safe-area-inset-top,0px);padding:16px 18px;pointer-events:none}
+h1{margin:0;font-size:22px;font-weight:600}
+p.hint{margin:6px 0 0;color:var(--muted);font-size:13px;line-height:1.5}
+#stat{color:var(--ink);font-size:15px}
+.bar{position:fixed;left:0;right:0;bottom:env(safe-area-inset-bottom,0px);padding:14px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+button[aria-pressed="true"]{background:#24402f;border-color:#4f7d5e}
+button{font:inherit;font-size:14px;color:var(--ink);background:var(--btn);border:1px solid var(--btnb);border-radius:8px;padding:9px 14px;cursor:pointer}
+button:focus-visible{outline:2px solid #8fb8ff;outline-offset:2px}
+</style>
+<style>
+.ov{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(5,10,18,.7);z-index:20}
+.ov.show{display:flex}
+.card{background:#17202b;border:1px solid #2c3a4a;border-radius:12px;padding:24px 28px;text-align:center;max-width:320px}
+.card h2{margin:0 0 8px;font-size:22px}
+.card p{color:#8b98a5;font-size:14px}
+#stars button{font-size:28px;background:none;border:none;color:#3b4a5a;cursor:pointer;padding:0 2px}
+#stars button[aria-pressed="true"]{color:#f5c542}
+.card button{margin-top:10px}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>Kardan Adama Kartopu</h1>
+  <p id="stat">Atış 0 · İsabet 0</p>
+  <p class="hint">Nişan al, bırak: kartopu at. Kafası düşene kadar vur.</p>
+</div>
+<div class="bar"><button class="wp" data-w="snow" aria-pressed="true">Kartopu</button><button class="wp" data-w="rocket" aria-pressed="false">Roketatar</button><button class="wp" data-w="grenade" aria-pressed="false">El bombası</button><button class="wp" data-w="lighter" aria-pressed="false">Çakmak</button><button id="putback">Kafayı yerine tak</button><button id="reset">Yeniden başla</button></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const G = 9.8;
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const up = V(0, 1, 0);
+let seed = 7;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d1117);
+scene.fog = new THREE.Fog(0x0d1117, 10, 20);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth/innerHeight, 0.1, 100);
+const camBase = V(0, 1.7, 6.2), lookAt = V(0, 1.3, 0);
+camera.position.copy(camBase);
+camera.lookAt(lookAt);
+
+scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x202830, 0.9));
+const key = new THREE.DirectionalLight(0xfff1dc, 1.6);
+key.position.set(3, 6, 4);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, {left:-3, right:3, top:4, bottom:-1, near:1, far:20});
+key.shadow.camera.updateProjectionMatrix();
+scene.add(key);
+
+// Malzemeler
+const snowMat  = new THREE.MeshStandardMaterial({color:0xf2f6fa, roughness:0.85});
+const grassMats = [0x7fa04a, 0x9bb35a, 0xa8895a, 0x8c7048]
+  .map(c => new THREE.MeshStandardMaterial({color:c, roughness:0.7}));
+const dirtMat  = new THREE.MeshStandardMaterial({color:0x6b5238, roughness:1});
+const darkMat  = new THREE.MeshStandardMaterial({color:0x1a120b, roughness:1});
+const strawMat = new THREE.MeshStandardMaterial({color:0xd8c48e, roughness:0.6});
+const twigMat  = new THREE.MeshStandardMaterial({color:0x6f5a3c, roughness:0.9});
+const cigMat   = new THREE.MeshStandardMaterial({color:0xf5f5f5});
+const emberMat = new THREE.MeshStandardMaterial({color:0xd0402a, emissive:0x601000});
+
+function skinMat(){
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, 256, 128);
+  return new THREE.MeshStandardMaterial({color:0xf2f6fa, roughness:0.85, alphaMap:new THREE.CanvasTexture(c), alphaTest:0.5});
+}
+function blob(r, sx, sy, sz, x, y, z, s){
+  const g = new THREE.SphereGeometry(r, 36, 24);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++){
+    const x0 = p.getX(i), y0 = p.getY(i), z0 = p.getZ(i);
+    const n = Math.sin(x0*9 + s)*Math.cos(y0*7 - s*0.7) + Math.sin(z0*11 + y0*5)*0.5;
+    const k = 1 + 0.035*n;
+    p.setXYZ(i, x0*k, y0*k, z0*k);
+  }
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, skinMat());
+  m.scale.set(sx, sy, sz);
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  return m;
+}
+function part(geo, mat, x, y, z){
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  m.castShadow = true;
+  return m;
+}
+function twig(group, a, b, r){
+  const d = new THREE.Vector3().subVectors(b, a);
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r*0.6, r, d.length(), 6), twigMat);
+  m.position.copy(a).add(b).multiplyScalar(0.5);
+  m.quaternion.setFromUnitVectors(up, d.normalize());
+  m.castShadow = true;
+  group.add(m);
+}
+
+// Kardan adam: gövde (bodyG) ve ayrı kafa (headG), kafa düşebilir
+const fig = new THREE.Group();
+scene.add(fig);
+const bodyG = new THREE.Group();
+fig.add(bodyG);
+bodyG.add(blob(0.66, 1.05, 0.82, 0.92, 0, 0.54, 0, 1));
+bodyG.add(blob(0.5, 0.98, 1.0, 0.86, 0, 1.58, 0.02, 2));
+twig(bodyG, V(-0.42, 1.7, 0.05), V(-1.25, 1.95, 0.2), 0.022);
+twig(bodyG, V(-1.25, 1.95, 0.2), V(-1.45, 2.15, 0.3), 0.01);
+twig(bodyG, V(0.45, 1.75, 0.02), V(1.2, 2.0, -0.1), 0.02);
+
+const HEAD_Y = 2.5;
+const headG = new THREE.Group();
+headG.position.set(0, HEAD_Y, 0.03);
+fig.add(headG);
+headG.add(blob(0.42, 0.9, 1.08, 0.95, 0, 0, 0, 4));
+headG.add(part(new THREE.ConeGeometry(0.09, 0.4, 16), snowMat, 0, -0.12, 0.47));
+headG.children[headG.children.length-1].rotation.x = Math.PI/2 + 0.3;
+[[-0.15, 0.06, 0.36], [0.17, 0.1, 0.34]].forEach(([x,y,z]) => {
+  const e = part(new THREE.DodecahedronGeometry(0.075), dirtMat, x, y, z);
+  e.scale.set(1.2, 0.9, 0.5); e.rotation.set(0.3, 0.5, 0.2);
+  headG.add(e);
+});
+headG.add(part(new THREE.BoxGeometry(0.34, 0.07, 0.06), darkMat, 0, -0.32, 0.31));
+for (let i = 0; i < 6; i++){
+  const t = part(new THREE.CylinderGeometry(0.012, 0.012, 0.1, 5), strawMat, -0.13 + i*0.052, -0.36, 0.34);
+  t.rotation.x = -0.2;
+  headG.add(t);
+}
+const cig = new THREE.Group();
+cig.position.set(0.12, -0.35, 0.34);
+cig.rotation.set(-0.25, 0.3, 0);
+const stick = part(new THREE.CylinderGeometry(0.022, 0.022, 0.3, 12), cigMat, 0, 0, 0.15);
+stick.rotation.x = Math.PI/2;
+cig.add(stick, part(new THREE.SphereGeometry(0.02, 8, 6), emberMat, 0, 0, 0));
+headG.add(cig);
+for (let i = 0; i < 90; i++){
+  const phi = rnd() * 1.9, th = rnd() * Math.PI * 2;
+  const dir = V(Math.sin(phi)*Math.cos(th), Math.cos(phi), Math.sin(phi)*Math.sin(th));
+  if (dir.z > 0.55 && rnd() < 0.8) continue;
+  const pos = V(dir.x*0.37, dir.y*0.44, dir.z*0.39);
+  const d = dir.clone().multiplyScalar(0.5).add(V(0, -0.6, 0))
+    .add(V((rnd()-0.5)*0.2, 0, (rnd()-0.5)*0.2)).normalize();
+  const L = 0.35 + rnd() * 0.35;
+  const s = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.011, L, 5), grassMats[i % 4]);
+  s.position.copy(pos).add(d.clone().multiplyScalar(L/2));
+  s.quaternion.setFromUnitVectors(up, d);
+  s.castShadow = true;
+  headG.add(s);
+}
+
+// Çarpışma kutuları: sigara, dişler, burun, gözler, ağız ve her saç tutamı ayrı
+const hitParts = [], residues = [], popped = [], tmpV = new THREE.Vector3(), tmpE = new THREE.Euler(), tmpQ = new THREE.Quaternion();
+headG.children.forEach((c, idx) => {
+  if (idx === 0) return;
+  const g = c.geometry, t = g && g.type, pr = g && g.parameters;
+  let kind = null, r = 0.08;
+  if (c.isGroup){ kind = 'sigara'; r = 0.1; }
+  else if (t === 'ConeGeometry'){ kind = 'burun'; r = 0.12; }
+  else if (t === 'DodecahedronGeometry'){ kind = 'göz'; r = 0.1; }
+  else if (t === 'BoxGeometry'){ kind = 'ağız'; r = 0.18; }
+  else if (t === 'CylinderGeometry'){
+    kind = pr.radiusTop !== pr.radiusBottom ? 'saç' : 'diş';
+    r = kind === 'saç' ? 0.06 : 0.05;
+  }
+  if (kind){
+    const L = kind === 'saç' ? c.geometry.parameters.height : 0;
+    const half = V(0, 1, 0).applyQuaternion(c.quaternion).multiplyScalar(L/2);
+    hitParts.push({m:c, r, kind, v:null, s:0, rest:false, q0:c.quaternion.clone(), tx:0, tz:0, vx:0, vz:0, ph:rnd()*6.28, k:60*(0.7+rnd()*0.6), gain:0.5+rnd(), half, root:c.position.clone().sub(half)});
+  }
+});
+
+// Zemin ve arka duvar
+const ground = new THREE.Mesh(new THREE.CircleGeometry(3.5, 64),
+  new THREE.MeshStandardMaterial({color:0xe4ecf4, roughness:0.95}));
+ground.rotation.x = -Math.PI/2;
+ground.receiveShadow = true;
+scene.add(ground);
+for (let i = 0; i < 14; i++){
+  const a = rnd() * Math.PI * 2, rr = 1.6 + rnd() * 1.8;
+  const patch = part(new THREE.SphereGeometry(0.3 + rnd()*0.3, 16, 8), snowMat, Math.cos(a)*rr, 0.05, Math.sin(a)*rr);
+  patch.scale.y = 0.25;
+  patch.castShadow = false;
+  patch.receiveShadow = true;
+  scene.add(patch);
+}
+function seaTexture(){
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 256;
+  const g = c.getContext('2d');
+  const sky = g.createLinearGradient(0, 0, 0, 150);
+  sky.addColorStop(0, '#0b1a2e'); sky.addColorStop(1, '#24395a');
+  g.fillStyle = sky; g.fillRect(0, 0, 512, 150);
+  const sea = g.createLinearGradient(0, 150, 0, 256);
+  sea.addColorStop(0, '#1d3a52'); sea.addColorStop(1, '#06121e');
+  g.fillStyle = sea; g.fillRect(0, 150, 512, 106);
+  const moon = g.createRadialGradient(380, 60, 4, 380, 60, 60);
+  moon.addColorStop(0, 'rgba(255,250,230,1)'); moon.addColorStop(1, 'rgba(255,250,230,0)');
+  g.fillStyle = moon; g.fillRect(300, 0, 160, 130);
+  g.fillStyle = 'rgba(255,248,220,0.5)';
+  for (let i = 0; i < 8; i++){ g.fillRect(360 + (rnd()-0.5)*40, 155 + i*12, 40 - i*3, 2); }
+  return new THREE.CanvasTexture(c);
+}
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(14, 6),
+  new THREE.MeshBasicMaterial({map:seaTexture()}));
+wall.position.set(0, 3, -1.6);
+wall.receiveShadow = true;
+scene.add(wall);
+
+// Yan taraftaki kar kaplı yılbaşı ağacı
+function christmasTree(x, z){
+  const t = new THREE.Group();
+  t.position.set(x, 0, z);
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 2.7, 8), new THREE.MeshStandardMaterial({color:0x4a2e1a}));
+  trunk.position.y = 1.35;
+  t.add(trunk);
+  const green = new THREE.MeshStandardMaterial({color:0x1e4d2b, roughness:0.9});
+  const snowCap = new THREE.MeshStandardMaterial({color:0xf5f9ff, roughness:0.8});
+  const ornaments = [new THREE.MeshStandardMaterial({color:0xc0302a}), new THREE.MeshStandardMaterial({color:0xd4a72c, emissive:0x332200})];
+  const tiers = [[1.1, 1.3, 0.5], [0.85, 1.1, 1.1], [0.6, 0.9, 1.65]];
+  for (const [r, h, y] of tiers){
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(r, h, 12), green);
+    cone.position.y = y + h/2;
+    cone.castShadow = true;
+    t.add(cone);
+    // Kar ve süsler katla birlikte hareket eder, ayrı kar kütlesi kalmaz
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(r*0.35, h*0.35, 12), snowCap);
+    cap.position.y = h*0.25;
+    cone.add(cap);
+    for (let k = 0; k < 6; k++){
+      const a = rnd()*Math.PI*2, rr = r*0.6;
+      const o = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 6), ornaments[k % 2]);
+      o.position.set(Math.cos(a)*rr, -h*0.15 + rnd()*h*0.3, Math.sin(a)*rr);
+      cone.add(o);
+    }
+  }
+  const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.13), ornaments[1]);
+  star.position.y = 2.7;
+  t.add(star);
+  return t;
+}
+const tree = christmasTree(2.4, -0.9);
+scene.add(tree);
+
+// Nişan işareti (zeminde değil, kardan adamın ön düzleminde)
+const reticle = new THREE.Mesh(new THREE.RingGeometry(0.12, 0.16, 28),
+  new THREE.MeshBasicMaterial({color:0xff6655, transparent:true, opacity:0.85, side:THREE.DoubleSide}));
+reticle.visible = false;
+scene.add(reticle);
+
+// Oyun durumu
+const ballGeo = new THREE.SphereGeometry(0.09, 16, 12);
+const pieceGeo = new THREE.SphereGeometry(0.05, 8, 6);
+const snowBitGeo = new THREE.SphereGeometry(0.035, 8, 6);
+const pGeo = new THREE.SphereGeometry(0.03, 6, 4);
+const balls = [], parts = [];
+const projGeo = {pistol:new THREE.SphereGeometry(0.03,6,4), rocket:new THREE.SphereGeometry(0.06,8,6), grenade:new THREE.SphereGeometry(0.08,10,8)};
+const projMat = {pistol:new THREE.MeshStandardMaterial({color:0xffcc66, emissive:0x553300}), rocket:new THREE.MeshStandardMaterial({color:0x4a6b2a}), grenade:new THREE.MeshStandardMaterial({color:0x3d4a2a})};
+const holeGeo = new THREE.CircleGeometry(0.07, 12);
+const holeMat = new THREE.MeshBasicMaterial({color:0x080604});
+const holes = [];
+const flashes = [];
+// Çakmak alevi: basılı tutulunca aim noktasında yanar
+const flame = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.35, 10), new THREE.MeshBasicMaterial({color:0xff7a1a, transparent:true, opacity:0.85}));
+flame.visible = false;
+scene.add(flame);
+const dropMat = new THREE.MeshStandardMaterial({color:0x9fd8ff, transparent:true, opacity:0.8});
+let flameOn = false;
+const chunks = [];
+// Vücut parçasını kopar: artık kendi fiziğiyle hareket eder
+// Gövde hâlâ duruyor mu? Parçalar gidince gövde vuruş kutusu da kalkar
+// Vuruş kutuları gövdenin o anki büyüklüğüne göre hesaplanır: erirken küçülür
+// Eriyen gövde parçaları destekleriyle bağlı: yere değmeyen ya da bağlı parçaya dokunmayan parça kopup düşer
+// Ağacın karı, üçgen ve süsleri vurulabilir: ilk isabet edilen parçayı döndürür
+function treeHit(p){
+  for (const m of tree.children){
+    if (!m.geometry || !(m.geometry.type === 'ConeGeometry' || m.geometry.type === 'SphereGeometry' || m.geometry.type === 'OctahedronGeometry')) continue;
+    m.getWorldPosition(tmpV);
+    if (tmpV.distanceTo(p) < (m.geometry.parameters.radius || 0.1) * 0.85 + 0.09) return m;
+  }
+  return null;
+}
+function collapseBody(){
+  const info = bodyG.children
+    .filter(m => m.geometry && m.geometry.type === 'SphereGeometry')
+    .map(m => ({m, c: m.getWorldPosition(new THREE.Vector3()), r: m.geometry.parameters.radius * m.scale.x}));
+  const ok = new Set(info.filter(o => o.c.y - o.r <= 0.1));
+  const stack = [...ok];
+  while (stack.length){
+    const a = stack.pop();
+    for (const b of info){
+      if (!ok.has(b) && a.c.distanceTo(b.c) < a.r + b.r + 0.02){ ok.add(b); stack.push(b); }
+    }
+  }
+  for (const o of info){ if (!ok.has(o)) detachChunk(o.m, o.r, V(0, 1.2, 0), 0.1); }
+  // Dallar: kökü bir gövde parçasında ya da başka bir dalın ucunda olmalı
+  const tinfo = [...bodyG.children]
+    .filter(m => m.geometry && m.geometry.type === 'CylinderGeometry')
+    .map(m => {
+      const h = m.geometry.parameters.height * m.scale.y / 2;
+      const dir = V(0, 1, 0).applyQuaternion(m.quaternion);
+      const mid = m.getWorldPosition(new THREE.Vector3());
+      return {m, root: mid.clone().sub(dir.clone().multiplyScalar(h)), tip: mid.clone().add(dir.clone().multiplyScalar(h)), ok: false};
+    });
+  for (const t of tinfo){ if (info.some(o => ok.has(o) && t.root.distanceTo(o.c) < o.r + 0.15)) t.ok = true; }
+  let grew = true;
+  while (grew){
+    grew = false;
+    for (const t of tinfo){
+      if (!t.ok && tinfo.some(u => u.ok && t.root.distanceTo(u.tip) < 0.15)){ t.ok = true; grew = true; }
+    }
+  }
+  for (const t of tinfo){ if (!t.ok) detachChunk(t.m, 0.1, V(0, 1.2, 0), 0.1); }
+  headG.getWorldPosition(tmpV);
+  const headHeld = info.some(o => ok.has(o) && o.c.distanceTo(tmpV) < o.r + 0.45);
+  if (!headHeld && headG.parent === fig) detachChunk(headG, 0.4, V(0, 1.2, 0), 0.1);
+}
+// Gövde yüzeyinde mi? (yeni erimiş boyuta göre)
+function onBodySurface(p){
+  return bodyG.children.some(m => m.geometry && m.geometry.type === 'SphereGeometry' &&
+    m.getWorldPosition(new THREE.Vector3()).distanceTo(p) < m.geometry.parameters.radius * m.scale.x + 0.12);
+}
+function bodyHitAt(p){
+  if (p.y < 0.1 || p.y > 2.1 || p.z > 0.8) return false;
+  for (const m of bodyG.children){
+    if (!m.geometry || m.geometry.type !== 'SphereGeometry') continue;
+    m.getWorldPosition(tmpV);
+    if (tmpV.distanceTo(p) < m.geometry.parameters.radius * m.scale.x + 0.09) return true;
+  }
+  return false;
+}
+function bodyAlive(){ return bodyG.children.some(c => c.geometry && c.geometry.type === 'SphereGeometry'); }
+function detachChunk(m, r, p, power){
+  m.getWorldPosition(tmpV);
+  const dir = tmpV.clone().sub(p);
+  if (dir.lengthSq() < 1e-6) dir.set(0, 1, 0);
+  dir.normalize();
+  scene.attach(m);
+  chunks.push({m, r, v:V(dir.x, 0, dir.z).multiplyScalar(0.5 + power*2), w:V((rnd()-0.5)*8, (rnd()-0.5)*8, (rnd()-0.5)*8), rest:false, frag: r > 0.2});
+}
+function paintHole(m, loc, rad){
+  const tex = m.material.alphaMap, g = tex.image.getContext('2d'), W = tex.image.width, H = tex.image.height;
+  const d = loc.clone().normalize();
+  for (const s of [1, -1]){
+    const x = d.x*s, y = d.y*s, z = d.z*s;
+    const th = Math.acos(THREE.MathUtils.clamp(y, -1, 1));
+    const ph = Math.atan2(z, -x);
+    const u = (ph / (2*Math.PI) + 1) % 1;
+    g.fillStyle = '#000';
+    g.beginPath(); g.arc(u*W, th/Math.PI*H, rad, 0, Math.PI*2); g.fill();
+  }
+  tex.needsUpdate = true;
+}
+// Kardan adam uçup yere çarpınca parçalanır, bir süre sonra yeniden kurulur
+function shatterFigure(){
+  fig.userData.v = null;
+  shatterHeadSnow();
+  for (const m of [...residues]){
+    if (m.parent !== scene || Math.hypot(m.position.x, m.position.z) > 0.9 || m.position.y > 2.2) continue;
+    residues.splice(residues.indexOf(m), 1);
+    shards.push({m, v:V((rnd()-0.5)*2, rnd()*1.5, (rnd()-0.5)*2), life:4});
+  }
+  for (let k = 0; k < 40; k++){
+    const pm = new THREE.Mesh(pieceGeo, snowMat);
+    pm.scale.setScalar(0.6 + rnd()*1.2);
+    pm.position.copy(fig.position).add(V((rnd()-0.5)*0.8, 0.5 + rnd()*1.5, (rnd()-0.5)*0.8));
+    pm.castShadow = true;
+    scene.add(pm);
+    shards.push({m:pm, v:V((rnd()-0.5)*4, 1 + rnd()*3, (rnd()-0.5)*4), life:4});
+  }
+  bodyG.visible = false;
+  headG.visible = false;
+  fig.userData.saved = hitParts.splice(0, hitParts.length);
+  fig.userData.gone = true;
+  fig.userData.back = time + 4;
+  headVel = null;
+}
+function restoreFigure(){
+  fig.userData.gone = false;
+  fig.position.set(0, 0, 0);
+  fig.rotation.set(0, 0, -0.05);
+  bodyG.visible = true;
+  headG.visible = true;
+  bodyG.scale.set(1, 1, 1);
+  headG.position.set(0, HEAD_Y, 0.03);
+  headG.rotation.set(0, 0, 0);
+  headHits = 0;
+  bodyHits = 0;
+  hitParts.push(...fig.userData.saved);
+  fig.userData.saved = [];
+}
+function makeHole(p, rad = 5){
+  if (p.z > -0.9){
+    let best = null, bd = 1e9;
+    for (const m of [...bodyG.children, headG.children[0]]){
+      const loc = m.worldToLocal(p.clone());
+      const d = Math.abs(loc.length() - m.geometry.parameters.radius);
+      if (d < bd){ bd = d; best = {m, loc}; }
+    }
+    if (best && bd < 0.35){ paintHole(best.m, best.loc, rad); return; }
+  }
+  const h = new THREE.Mesh(holeGeo, holeMat);
+  h.position.set(p.x, p.y, p.z + 0.03);
+  scene.add(h);
+  holes.push(h);
+  if (holes.length > 60) scene.remove(holes.shift());
+}
+// Patlama: yakındaki parçalar dayanıklılığı kadar hasar alır, kopanlar yere düşer
+function explode(p, R, power){
+  for (let k = hitParts.length - 1; k >= 0; k--){
+    const hp = hitParts[k];
+    hp.m.getWorldPosition(tmpV);
+    const d = tmpV.distanceTo(p);
+    if (d < R + hp.r){
+      hp.dur = (hp.dur ?? 2) - power * (1.5 + (R - Math.min(d, R)) * 2);
+      if (hp.dur <= 0){
+        const dir = tmpV.clone().sub(p).normalize().multiplyScalar(4 * power);
+        popPart(hp, dir);
+        hitParts.splice(k, 1);
+      }
+    }
+  }
+  if (!headVel && respawnAt === 0){
+    headG.getWorldPosition(tmpV);
+    if (tmpV.distanceTo(p) < R + 0.4){
+      headHits += 3 * power;
+      if (headHits >= 8) popHead();
+    }
+  }
+  if (Math.hypot(p.x, p.z) < R + 0.62 && p.y > 0.1 && p.y < 2.1){
+    bodyHits += power;
+    makeHole(p, 16);
+  }
+  hits++;
+  updateStat();
+  burst(p.clone(), 30);
+  shake = 0.25 * power + 0.1;
+  const fl = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 8), new THREE.MeshBasicMaterial({color:0xffaa33, transparent:true, opacity:0.8}));
+  fl.position.copy(p);
+  scene.add(fl);
+  flashes.push({m:fl, life:0.35, R});
+  const upper = bodyG.children[1];
+  // Vücut parçaları: etki alanındakiler kendi fiziğiyle kopup savrulur
+  for (const m of [...bodyG.children]){
+    if (!m.geometry || m.geometry.type !== 'SphereGeometry') continue;
+    m.getWorldPosition(tmpV);
+    const r = m.geometry.parameters.radius * 0.9;
+    if (tmpV.distanceTo(p) < R + r){
+      if (m === upper) fig.userData.upperGone = true;
+      detachChunk(m, r, p, power);
+    }
+  }
+  // Üst gövde gidince alttaki parçalar ve kafa destekten kalkar, onlar da düşer
+  if (fig.userData.upperGone){
+    for (const q of [...bodyG.children]){
+      if (q.geometry && q.geometry.type === 'SphereGeometry') detachChunk(q, q.geometry.parameters.radius * 0.9, p, power*0.5);
+    }
+    for (const q of [...bodyG.children]){
+      if (q.geometry && q.geometry.type === 'CylinderGeometry') detachChunk(q, 0.1, p, power*0.5);
+    }
+    if (headG.parent === fig) detachChunk(headG, 0.4, p, power*0.5);
+  }
+  // Ağaç parçaları (yaprak gibi karı tutan üçgenler, süsler) etkide kopar ve yere dürer
+  for (const m of [...tree.children]){
+    if (!m.geometry || m.geometry.type === 'CylinderGeometry') continue;
+    m.getWorldPosition(tmpV);
+    const r0 = m.geometry.parameters.radius || 0.05;
+    const base = tmpV.clone();
+    base.y -= (m.geometry.parameters.height || 0) / 2;
+    if (base.distanceTo(p) < R + r0*0.5) detachChunk(m, r0*0.8, p, power);
+  }
+  // Sadece etki alanındaki parçalar kopar ve savrulur
+  if (Math.hypot(p.x, p.z) < R + 0.7 && p.y > 0.1 && p.y < 2.2){
+    for (let k = 0; k < Math.round(12 + R * 20); k++){
+      const pm = new THREE.Mesh(pieceGeo, snowMat);
+      pm.scale.setScalar(0.5 + rnd() * 0.9);
+      pm.position.copy(p).add(V((rnd()-0.5)*R, (rnd()-0.5)*R, (rnd()-0.5)*R));
+      pm.castShadow = true;
+      scene.add(pm);
+      const dir = pm.position.clone().sub(p).normalize();
+      shards.push({m:pm, v:dir.multiplyScalar(2 + rnd()*3).add(V(0, rnd()*2, 0)), life:4});
+    }
+  }
+}
+function popPart(hp, bv){
+  scene.attach(hp.m);
+  hp.v = bv.clone().multiplyScalar(0.2).add(V((rnd()-0.5)*0.8, 0.6 + rnd()*0.8, (rnd()-0.5)*0.4));
+  hp.s = (rnd()-0.5)*8;
+  hp.rest = false;
+  popped.push(hp);
+  hits++;
+  updateStat();
+  burst(hp.m.getWorldPosition(new THREE.Vector3()), 5);
+}
+const aimPlane = new THREE.Plane(V(0, 0, 1), 0);
+const ray = new THREE.Raycaster();
+const aimPt = new THREE.Vector3();
+let throws = 0, hits = 0, bodyHits = 0, headHits = 0;
+let headVel = null, headSpin = 0, respawnAt = 0;
+let lastThrow = -1, time = 0, shake = 0;
+const stat = document.getElementById('stat');
+function updateStat(){ stat.textContent = `Atış ${throws} · İsabet ${hits}`; }
+
+function aimFrom(x, y){
+  ray.setFromCamera(V((x/innerWidth)*2-1, -(y/innerHeight)*2+1, 0), camera);
+  if (!ray.ray.intersectPlane(aimPlane, aimPt)) return false;
+  aimPt.y = THREE.MathUtils.clamp(aimPt.y, 0.2, 3.0);
+  return true;
+}
+function showReticle(x, y){
+  if (aimFrom(x, y)){
+    reticle.position.set(aimPt.x, aimPt.y, 0.45);
+    reticle.visible = true;
+  } else reticle.visible = false;
+}
+
+function throwAt(x, y){
+  const cd = {snow:0.35, pistol:0.25, rocket:0.9, grenade:0.9}[weapon];
+  if (time - lastThrow < cd || !aimFrom(x, y)) return;
+  lastThrow = time;
+  const T = aimPt.clone();
+  const spread = weapon === 'snow' || weapon === 'grenade' ? 0.25 : 0.04;
+  T.x += (rnd() - 0.5) * spread;
+  T.y += (rnd() - 0.5) * spread;
+  const S = V(0, 1.1, 5.5), t = {snow:0.8, pistol:0.12, rocket:0.5, grenade:1.2}[weapon];
+  const v = T.clone().sub(S).multiplyScalar(1/t);
+  v.y += 0.5 * G * t;
+  const m = new THREE.Mesh(weapon === 'snow' ? ballGeo : projGeo[weapon], weapon === 'snow' ? snowMat : projMat[weapon]);
+  m.position.copy(S);
+  m.castShadow = true;
+  scene.add(m);
+  balls.push({m, v, age:0, type:weapon, fuse:2.5});
+  throws++;
+  updateStat();
+}
+
+function burst(p, n){
+  for (let i = 0; i < n; i++){
+    const m = new THREE.Mesh(pGeo, snowMat);
+    m.position.copy(p);
+    scene.add(m);
+    parts.push({m, v:V((rnd()-0.5)*3, rnd()*3, (rnd()-0.5)*3), life:0.8});
+  }
+}
+
+const shards = [];
+// Kafa yere düşlünce saçlardaki kar parçaları ayrılıp yere düşer
+function shatterHeadSnow(){
+  for (const hp of hitParts){
+    if (hp.kind !== 'saç') continue;
+    for (const ch of [...hp.m.children]){
+      if (ch.geometry !== snowBitGeo) continue;
+      scene.attach(ch);
+      shards.push({m:ch, v:V((rnd()-0.5)*1.5, rnd()*0.5, (rnd()-0.5)*1.5), life:3});
+    }
+  }
+  for (const ch of [...headG.children]){
+    if (ch.geometry !== ballGeo) continue;
+    scene.attach(ch);
+    shards.push({m:ch, v:V((rnd()-0.5)*1.5, rnd()*0.5, (rnd()-0.5)*1.5), life:3});
+  }
+}
+function popHead(){
+  headVel = V((rnd()-0.5)*0.5, 1.4, 0.6);
+  headSpin = (rnd() - 0.5) * 2;
+}
+
+function applyMelt(){
+  // Gövde artık erimiyor, kardan adam hasar yedikçe incelmez
+}
+
+function resetAll(){
+  for (const b of balls) scene.remove(b.m);
+  for (const p of parts) scene.remove(p.m);
+  balls.length = 0; parts.length = 0;
+  throws = hits = bodyHits = headHits = 0;
+  headVel = null; respawnAt = 0;
+  headG.position.set(0, HEAD_Y, 0.03);
+  headG.rotation.set(0, 0, 0);
+  bodyG.scale.set(1, 1, 1);
+  updateStat();
+}
+
+// Girdi
+const cv = renderer.domElement;
+let pressed = false;
+cv.addEventListener('pointerdown', e => { pressed = true; if (weapon === 'lighter') flameOn = true; cv.setPointerCapture(e.pointerId); showReticle(e.clientX, e.clientY); });
+cv.addEventListener('pointermove', e => { showReticle(e.clientX, e.clientY); });
+cv.addEventListener('pointerup', e => {
+  flameOn = false;
+  if (pressed && weapon !== 'lighter') throwAt(e.clientX, e.clientY);
+  pressed = false;
+  reticle.visible = false;
+});
+cv.addEventListener('pointercancel', () => { pressed = false; reticle.visible = false; });
+document.getElementById('reset').onclick = () => location.reload();
+document.getElementById('putback').onclick = () => {
+  if (respawnAt === 0) return;
+  headG.position.set(0, HEAD_Y, 0.03);
+  headG.rotation.set(0, 0, 0);
+  headHits = 0;
+  respawnAt = 0;
+};
+let weapon = 'snow';
+document.querySelectorAll('.wp').forEach(btn => btn.onclick = () => {
+  weapon = btn.dataset.w;
+  document.querySelectorAll('.wp').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+});
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// Çarpışma: kafa havada değilse ve kafa yerde yatıyorsa ayrı kontrol
+function registerHit(p, kind){
+  hits++;
+  updateStat();
+  burst(p, 12);
+  shake = 0.12;
+  if (kind === 'head'){
+    headHits++;
+    if (headHits >= 8 && !headVel && respawnAt === 0) popHead();
+  } else if (kind === 'body'){
+    bodyHits++;
+    applyMelt();
+  }
+}
+
+function step(dt){
+  time += dt;
+
+  // Kartopları
+  for (let i = balls.length - 1; i >= 0; i--){
+    const b = balls[i], p = b.m.position;
+    b.v.y -= G * dt;
+    p.addScaledVector(b.v, dt);
+    b.age += dt;
+    if (b.type && b.type !== 'snow'){
+      if (b.type === 'grenade') b.fuse -= dt;
+      let hp0 = null;
+      for (let k = hitParts.length - 1; k >= 0 && !hp0; k--){
+        const hp = hitParts[k];
+        hp.m.getWorldPosition(tmpV);
+        if (tmpV.distanceTo(p) < hp.r + 0.09) hp0 = hp;
+      }
+      const hd = !headVel && respawnAt === 0 && (headG.getWorldPosition(tmpV), tmpV.distanceTo(p) < 0.5);
+      const bodyHit = bodyHitAt(p);
+      const wallHit = p.z <= -1.5, groundHit = p.y <= 0.05;
+      const contact = hp0 || hd || bodyHit || wallHit || groundHit;
+      if (b.type === 'pistol' && contact){
+        if (hp0){
+          hp0.dur = (hp0.dur ?? 2) - 1;
+          if (hp0.dur <= 0){ popPart(hp0, b.v); hitParts.splice(hitParts.indexOf(hp0), 1); }
+        } else if (hd){
+          headHits++;
+          hits++;
+          updateStat();
+          if (headHits >= 8) popHead();
+        } else {
+          hits++;
+          updateStat();
+        }
+        if (!groundHit) makeHole(p.clone());
+        scene.remove(b.m);
+        balls.splice(i, 1);
+        continue;
+      }
+      if (b.type === 'rocket' && (contact || b.age > 3)){
+        explode(p.clone(), 0.6, 1);
+        scene.remove(b.m);
+        balls.splice(i, 1);
+        continue;
+      }
+      if (b.type === 'grenade'){
+        if (b.fuse <= 0){
+          explode(p.clone(), 0.7, 0.7);
+          scene.remove(b.m);
+          balls.splice(i, 1);
+          continue;
+        }
+        if (groundHit){ p.y = 0.08; b.v.y *= -0.3; b.v.x *= 0.6; b.v.z *= 0.6; }
+        else if (contact){ b.v.multiplyScalar(-0.3); p.addScaledVector(b.v, 0.03); }
+        continue;
+      }
+      continue;
+    }
+    let done = false, kind = null;
+    for (let k = hitParts.length - 1; k >= 0 && !kind; k--){
+      const hp = hitParts[k];
+      hp.m.getWorldPosition(tmpV);
+      if (tmpV.distanceTo(p) < hp.r + 0.09){
+        if (hp.kind === 'saç'){
+          // Saç tutamları zayıf: sadece topu yavaşlatır, top devam eder
+          if (!hp.cool || time - hp.cool > 0.5){
+            hp.cool = time;
+            const sp = b.v.length() * hp.gain;
+            b.v.multiplyScalar(0.6);
+            hp.vx += (rnd()-0.5)*sp*0.8 + b.v.y*0.2;
+            hp.vz += (rnd()-0.5)*sp*0.8 - b.v.x*0.3;
+            if (rnd() < 0.55){
+              const sn = new THREE.Mesh(snowBitGeo, snowMat);
+              sn.position.copy(hp.m.worldToLocal(p.clone()));
+              sn.scale.setScalar(0.5 + rnd()*0.6);
+              hp.m.add(sn);
+            }
+          }
+          continue;
+        }
+        popPart(hp, b.v);
+        hitParts.splice(k, 1);
+        kind = 'part'; done = true;
+      }
+    }
+    if (!done && headVel === null && respawnAt === 0){
+      headG.getWorldPosition(tmpV);
+      if (tmpV.distanceTo(p) < 0.5){ kind = 'head'; done = true; }
+    }
+    if (!done && bodyHitAt(p)){
+      kind = 'body'; done = true;
+    }
+    if (!done && respawnAt > 0 && p.y < 0.6 &&
+        Math.hypot(p.x - headG.position.x, p.z - headG.position.z) < 0.5){
+      kind = 'head'; done = true;
+    }
+    if (kind && kind !== 'part') registerHit(p.clone(), kind);
+    if (!done){
+      const tm = treeHit(p);
+      if (tm){
+        tm.attach(b.m);
+        b.m.scale.set(1, 0.8, 1);
+        residues.push(b.m);
+        if (residues.length > 150) scene.remove(residues.shift());
+        burst(p.clone(), 5);
+        balls.splice(i, 1);
+        continue;
+      }
+    }
+    if (!done && p.z <= -1.5){ p.z = -1.51; b.m.scale.z = 0.4; done = true; }
+    if (!done && (p.y <= 0.05 || b.age > 3)){ done = true; }
+    if (done){
+      // Kartopu çarptığı yerde kalıntı olarak kalır
+      if (p.y < 0.05) p.y = 0.05;
+      // Yüzeye ve çarpma hızına göre bir kısmı yapışır, bir kısmı dağılır
+      const surf = kind === 'part' ? 0.5 : (kind === 'body' || kind === 'head') ? 0.7 : (p.z <= -1.4 ? 0.85 : 0.35);
+      const speed = b.v.length();
+      const crumble = Math.min(1, speed / 9) * (1 - surf * 0.5);
+      if (!kind) burst(V(p.x, 0.05, p.z), 6);
+      if (rnd() < surf){
+        b.m.scale.set(1 + crumble*0.4, 1 - crumble*0.3, p.z <= -1.4 ? 0.4 : 1);
+        if (kind === 'head') headG.attach(b.m);
+        residues.push(b.m);
+        if (residues.length > 150) scene.remove(residues.shift());
+      } else {
+        scene.remove(b.m);
+      }
+      const n = Math.round(2 + speed * 0.9 * (1 - surf * 0.5));
+      for (let k = 0; k < n; k++){
+        const pm = new THREE.Mesh(pieceGeo, snowMat);
+        pm.position.copy(p).add(V((rnd()-0.5)*0.1, (rnd()-0.5)*0.1, (rnd()-0.5)*0.1));
+        pm.scale.setScalar(0.4 + rnd()*0.6);
+        pm.castShadow = true;
+        scene.add(pm);
+        const vv = b.v.clone().multiplyScalar(-0.15).add(V((rnd()-0.5)*2.5, rnd()*2.2, (rnd()-0.5)*1.2));
+        popped.push({m:pm, v:vv, s:(rnd()-0.5)*10, rest:false});
+      }
+      if (popped.length > 120){ const old = popped.shift(); scene.remove(old.m); }
+      balls.splice(i, 1);
+    }
+  }
+
+  // Düşen kafa
+  if (headVel){
+    headVel.y -= G * dt;
+    headG.position.addScaledVector(headVel, dt);
+    headG.rotation.z += headSpin * dt;
+    headG.rotation.x += headSpin * 0.5 * dt;
+    if (headG.position.y <= 0.15){
+      headG.position.y = 0.15;
+      headVel = null;
+      respawnAt = Infinity;
+      shatterHeadSnow();
+      burst(V(headG.position.x, 0.1, headG.position.z), 14);
+    }
+  }
+  if (respawnAt > 0 && time >= respawnAt){
+    respawnAt = 0;
+    headHits = 0;
+    headG.position.set(0, HEAD_Y, 0.03);
+    headG.rotation.set(0, 0, 0);
+  }
+
+  // Kopan sigara, diş ve saç parçaları yere düşer
+  for (const q of popped){
+    if (q.rest) continue;
+    q.v.y -= G * dt;
+    q.m.position.addScaledVector(q.v, dt);
+    q.m.rotation.x += q.s * dt;
+    q.m.rotation.z += q.s * 0.6 * dt;
+    if (q.m.position.y <= 0.03){ q.m.position.y = 0.03; q.v.set(0, 0, 0); q.rest = true; }
+  }
+
+  // Saç tutamları: rüzgar ve dokunuş ile yay gibi salanıp geri döner
+  for (const hp of hitParts){
+    if (hp.kind !== 'saç') continue;
+    hp.vx += (-hp.k*hp.tx - 3*hp.vx + Math.sin(time*1.7 + hp.ph)*1.5) * dt;
+    hp.vz += (-hp.k*hp.tz - 3*hp.vz + Math.cos(time*1.3 + hp.ph)*1.5) * dt;
+    hp.tx += hp.vx * dt;
+    hp.tz += hp.vz * dt;
+    tmpE.set(hp.tx, 0, hp.tz);
+    tmpQ.setFromEuler(tmpE);
+    hp.m.quaternion.copy(tmpQ).multiply(hp.q0);
+    hp.m.position.copy(tmpV.copy(hp.half).applyQuaternion(tmpQ).add(hp.root));
+  }
+
+  // Kafadan dökülüp yere çarpan kar parçaları dağılır
+  for (let i = shards.length - 1; i >= 0; i--){
+    const s = shards[i];
+    s.v.y -= G * dt;
+    s.m.position.addScaledVector(s.v, dt);
+    s.life -= dt;
+    if (s.m.position.y <= 0.05 || s.life <= 0){
+      burst(s.m.position.clone(), 5);
+      scene.remove(s.m);
+      shards.splice(i, 1);
+    }
+  }
+
+  // Destekı kalmayan kartopu kalıntıları düşer: gövde, duvar ya da yerde değilse yer çekimine kalır
+  for (const m of residues){
+    if (m.parent !== scene) continue;
+    if (!m.userData.v) m.userData.v = V(0, 0, 0);
+    const p = m.position, vel = m.userData.v;
+    const supported = p.z <= -1.4 || p.y <= 0.05 ||
+      onBodySurface(p);
+    if (supported){ vel.set(0, 0, 0); continue; }
+    vel.y -= G * dt;
+    p.addScaledVector(vel, dt);
+    if (p.y < 0.05){ p.y = 0.05; vel.set(0, 0, 0); burst(p.clone(), 4); }
+  }
+
+  // Patlama parlaması büyüyüp solar
+  for (let k = flashes.length - 1; k >= 0; k--){
+    const f = flashes[k];
+    f.life -= dt;
+    const q = 1 - f.life / 0.35;
+    f.m.scale.setScalar(0.5 + q * f.R * 2.5);
+    f.m.material.opacity = 0.8 * (1 - q);
+    if (f.life <= 0){ scene.remove(f.m); flashes.splice(k, 1); }
+  }
+  // Savrulan kardan adam
+  if (fig.userData.v){
+    const fv = fig.userData.v;
+    fv.y -= G * dt;
+    fig.position.addScaledVector(fv, dt);
+    fig.rotation.x += fig.userData.spin.x * dt;
+    fig.rotation.y += fig.userData.spin.y * dt;
+    fig.rotation.z += fig.userData.spin.z * dt;
+    if (fig.position.y <= 0 && fv.y < 0){ fig.position.y = 0; shatterFigure(); }
+  }
+  if (fig.userData.gone && time >= fig.userData.back) restoreFigure();
+
+  // Kopan gövde parçaları yer çekimiyle düşer, yere çarpağında sıçrar ya da dağılır
+  for (let i = chunks.length - 1; i >= 0; i--){
+    const c = chunks[i], m = c.m;
+    if (c.rest) continue;
+    c.v.y -= G * 0.5 * dt;
+    m.position.addScaledVector(c.v, dt);
+    m.rotation.x += c.w.x * dt;
+    m.rotation.y += c.w.y * dt;
+    m.rotation.z += c.w.z * dt;
+    const r = c.r || m.geometry.parameters.radius * 0.9;
+    if (m.position.z <= -1.45){ m.position.z = -1.45; c.v.z = Math.abs(c.v.z) * 0.3; c.v.x *= 0.7; }
+    if (m.position.y <= r){
+      m.position.y = r;
+      if (c.frag || -c.v.y > 4){
+        for (let k = 0; k < 6; k++){
+          const sm = new THREE.Mesh(pieceGeo, snowMat);
+          sm.scale.setScalar(0.5 + rnd());
+          sm.position.copy(m.position).add(V((rnd()-0.5)*0.3, 0.1, (rnd()-0.5)*0.3));
+          scene.add(sm);
+          shards.push({m:sm, v:V((rnd()-0.5)*3, 1 + rnd()*2, (rnd()-0.5)*3), life:4});
+        }
+        burst(m.position.clone(), 8);
+        scene.remove(m);
+        chunks.splice(i, 1);
+        continue;
+      }
+      c.bounced = true;
+      c.v.y = 0; c.v.x *= 0.6; c.v.z *= 0.6; c.w.multiplyScalar(0.6);
+      if (Math.abs(c.v.y) < 0.2) c.v.y = 0;
+      if (c.v.lengthSq() < 0.01){ c.rest = true; c.v.set(0, 0, 0); c.w.set(0, 0, 0); }
+    }
+  }
+
+  // Çakmak: alev kardan adamı eritir, damlalar ve yanan saçlar düşer
+  flame.visible = flameOn;
+  if (flameOn){
+    flame.position.copy(aimPt).add(V(0, 0.12, 0.1));
+    flame.scale.setScalar(0.9 + Math.sin(time*30)*0.1);
+    collapseBody();
+    if (rnd() < 0.5){
+      const dr = new THREE.Mesh(pGeo, dropMat);
+      dr.position.copy(aimPt).add(V((rnd()-0.5)*0.2, 0, 0.1));
+      scene.add(dr);
+      parts.push({m:dr, v:V((rnd()-0.5)*0.5, 0.5, 0.4), life:1.2});
+    }
+    for (const m of [...bodyG.children, headG.children[0]]){
+      if (!m || !m.geometry || m.geometry.type !== 'SphereGeometry') continue;
+      m.getWorldPosition(tmpV);
+      if (tmpV.distanceTo(aimPt) < 0.8) m.scale.multiplyScalar(1 - 0.25*dt);
+      // Yeterince eriyen gövde parçası kopup kendi fiziğiyle düşer
+      if (m.parent === bodyG && m.scale.x < 0.35){ detachChunk(m, m.geometry.parameters.radius * m.scale.x, aimPt, 0.1); }
+    }
+    headG.getWorldPosition(tmpV);
+    if (headG.parent === fig && tmpV.distanceTo(aimPt) < 0.9){
+      // Kafa küçülür ve saçları da beraberinde taşır, böylece havada kalmazlar
+      const hs = Math.max(0.3, (headG.userData.s ?? 1) * (1 - 0.25*dt));
+      headG.userData.s = hs;
+      headG.scale.setScalar(hs);
+      headG.position.y = 2.05 + 0.45*hs;
+    }
+    for (const hp of hitParts){
+      hp.m.getWorldPosition(tmpV);
+      if (tmpV.distanceTo(aimPt) < 0.45){
+        if (hp.kind === 'saç'){
+          if (!hp.burnMat){ hp.m.material = hp.m.material.clone(); hp.burnMat = true; hp.m.material.color.setHex(0x3a2412); }
+          hp.burning = true;
+          hp.m.material.emissive.setHex(0xff4400);
+          hp.m.material.emissiveIntensity = 0.5 + 0.5*Math.sin(time*20 + hp.ph);
+          if (rnd() < 0.12){
+            const em = new THREE.Mesh(pGeo, emberMat);
+            em.position.copy(hp.m.getWorldPosition(new THREE.Vector3()));
+            scene.add(em);
+            parts.push({m:em, v:V((rnd()-0.5)*0.6, 0.6 + rnd()*0.6, (rnd()-0.5)*0.6), life:0.6});
+          }
+          // Yanan saç: kararrır, üstünden kıvılcım kıvılcım kıvılcim kıvılcım kıvılcım kıvılcım
+        }
+        hp.dur = (hp.dur ?? 2) - dt*3;
+        if (hp.dur <= 0){ popPart(hp, V(0, 0.3, 0)); hitParts.splice(hitParts.indexOf(hp), 1); break; }
+      }
+    }
+  }
+
+  // Tutuşan saç alev alevi kendi kendine tamamen yanıp kül olur, sonra düşer
+  for (let i = hitParts.length - 1; i >= 0; i--){
+    const hp = hitParts[i];
+    if (!hp.burning || hp.kind !== 'saç') continue;
+    hp.burnT = (hp.burnT || 0) + dt;
+    const k = Math.min(1, hp.burnT / 2.5);
+    hp.m.scale.setScalar(Math.max(0.05, 1 - k));
+    hp.m.material.emissiveIntensity = (0.5 + 0.5*Math.sin(time*20 + hp.ph)) * (1 - k*0.5);
+    if (rnd() < 0.1 + 0.3*k){
+      const em = new THREE.Mesh(pGeo, emberMat);
+      em.position.copy(hp.m.getWorldPosition(new THREE.Vector3()));
+      scene.add(em);
+      parts.push({m:em, v:V((rnd()-0.5)*0.6, 0.6 + rnd()*0.6, (rnd()-0.5)*0.6), life:0.6});
+    }
+    if (k >= 1){
+      popPart(hp, V(0, 0.2, 0));
+      hitParts.splice(i, 1);
+    }
+  }
+
+  // Kollar (dallar): alevin yanındaki dal yanıp gider, gövde erirken yaklaşan dal da düşer
+  if (flameOn){
+    for (const tw of [...bodyG.children]){
+      if (!tw.geometry || tw.geometry.type !== 'CylinderGeometry' || tw.burning) continue;
+      tw.getWorldPosition(tmpV);
+      const dd = tmpV.distanceTo(aimPt);
+      if (dd < 0.5){
+        tw.burning = true;
+        tw.burnT = 0;
+        tw.material = tw.material.clone();
+        tw.material.color.setHex(0x2a1a0c);
+      } else if (dd < 1.0 && rnd() < dt*2){
+        detachChunk(tw, 0.1, aimPt, 0.2);
+      }
+    }
+  }
+  for (const tw of [...bodyG.children]){
+    if (!tw.burning) continue;
+    tw.burnT += dt;
+    const k = Math.min(1, tw.burnT / 2);
+    if (!tw.userData.root){
+      // Yanma uçtan gövdeye doğru ilerler: kök sabit kalır, uç kısaltılır
+      const L = tw.geometry.parameters.height;
+      const dir = V(0, 1, 0).applyQuaternion(tw.quaternion);
+      tw.userData.L = L;
+      tw.userData.dir = dir;
+      tw.userData.root = tw.position.clone().sub(dir.clone().multiplyScalar(L/2));
+    }
+    const rem = Math.max(0.02, 1 - k);
+    tw.scale.set(1 - k*0.3, rem, 1 - k*0.3);
+    tw.position.copy(tw.userData.root).add(tw.userData.dir.clone().multiplyScalar(tw.userData.L * rem / 2));
+    if (k >= 1) bodyG.remove(tw);
+  }
+
+  collapseBody();
+  // Ağaç çakınla tutuşup yavaş yavaş yanıp yere düer
+  // Ağaç yangını: alınan kat tutuşur, ateş komşu katlara yayılır, yanan kat düşer
+  const tiers = tree.children.filter(m => m.geometry && (m.geometry.type === 'ConeGeometry' || m.geometry.type === 'CylinderGeometry'));
+  if (flameOn){
+    for (const t of tiers){
+      if (t.userData.fire !== undefined) continue;
+      t.getWorldPosition(tmpV);
+      if (Math.hypot(tmpV.x - aimPt.x, tmpV.y - aimPt.y) < 0.9 && Math.abs(tmpV.z - aimPt.z) < 1.5) t.userData.fire = 0.01;
+    }
+  }
+  for (let idx = 0; idx < tiers.length; idx++){
+    const t = tiers[idx];
+    const f = t.userData.fire;
+    if (f === undefined || f <= 0 || f >= 1 || t.parent !== tree) continue;
+    t.userData.fire = Math.min(1, f + dt/5);
+    if (t.userData.fire > 0.4){
+      for (const nb of [tiers[idx-1], tiers[idx+1]]){
+        if (nb && nb.userData.fire === undefined) nb.userData.fire = 0.01;
+      }
+    }
+  }
+  for (const t of tiers){
+    if (t.parent !== tree || t.userData.fire === undefined) continue;
+    const f = t.userData.fire;
+    if (f >= 1){
+      if (t.geometry.type === 'CylinderGeometry'){
+        // Gövde yanınca katlar ve yıldız destekten kalkar, hepsi düşer
+        for (const q of [...tree.children]) detachChunk(q, (q.geometry && q.geometry.parameters.radius) || 0.3, aimPt.clone(), 0.1);
+      } else {
+        detachChunk(t, (t.geometry.parameters.radius || 0.1) * 0.8, aimPt.clone(), 0.1);
+      }
+      continue;
+    }
+    if (f <= 0) continue;
+    if (!t.userData.own){ t.material = t.material.clone(); t.userData.own = true; }
+    t.material.color.setHex(0x1e4d2b).multiplyScalar(1 - f*0.9);
+    t.material.emissive.setHex(0xff5500);
+    t.material.emissiveIntensity = (0.3 + f) * (0.7 + 0.3*Math.sin(time*18 + t.id));
+    if (rnd() < 0.3 + f*0.5){
+      t.getWorldPosition(tmpV);
+      const em = new THREE.Mesh(pGeo, emberMat);
+      em.position.copy(tmpV).add(V((rnd()-0.5)*0.8*(0.5+f), rnd()*0.4, (rnd()-0.5)*0.8*(0.5+f)));
+      em.scale.setScalar(0.5 + f*2);
+      scene.add(em);
+      parts.push({m:em, v:V((rnd()-0.5)*0.3, 0.7 + rnd()*0.6 + f, (rnd()-0.5)*0.3), life:0.5 + f*0.5});
+    }
+  }
+  // Yanan ağaç yakındaki kardan adamı da biraz eritir
+  if (tiers.some(t => t.parent === tree && t.userData.fire > 0 && t.userData.fire < 1)){
+    tree.getWorldPosition(tmpV);
+    if (tmpV.distanceTo(V(0, 1.2, 0)) < 3.2){
+      for (const m of bodyG.children){
+        if (m.geometry && m.geometry.type === 'SphereGeometry') m.scale.multiplyScalar(1 - 0.02*dt);
+      }
+    }
+  }
+  if (flameOn && Math.abs(aimPt.x - tree.position.x) < 1.0 && aimPt.y < 2.8) tree.userData.lit = true;
+  if (false && tree.userData.lit && !tree.userData.dropped){
+    tree.userData.burn = Math.min(1, (tree.userData.burn || 0) + dt/6);
+    const bl = tree.userData.burn;
+    for (const m of tree.children){
+      if (!m.material || !m.material.color) continue;
+      if (!m.userData.own){ m.material = m.material.clone(); m.userData.own = true; m.userData.base = m.material.color.clone(); }
+      m.material.color.copy(m.userData.base).multiplyScalar(1 - bl*0.9);
+      m.material.emissive.setHex(0xff4400);
+      m.material.emissiveIntensity = bl * 0.6 * (0.7 + 0.3*Math.sin(time*15));
+    }
+    if (rnd() < 0.2){
+      const em = new THREE.Mesh(pGeo, emberMat);
+      em.position.set(tree.position.x + (rnd()-0.5)*0.8, 0.5 + rnd()*2.2, tree.position.z + (rnd()-0.5)*0.8);
+      scene.add(em);
+      parts.push({m:em, v:V((rnd()-0.5)*0.4, 0.5 + rnd()*0.5, (rnd()-0.5)*0.4), life:0.8});
+    }
+    if (bl >= 1){
+      tree.userData.dropped = true;
+      for (const m of [...tree.children]){
+        detachChunk(m, m.geometry && m.geometry.parameters.radius ? m.geometry.parameters.radius : 0.1, aimPt.clone(), 0.1);
+      }
+    }
+  }
+
+  // Parçacıklar
+  for (let i = parts.length - 1; i >= 0; i--){
+    const q = parts[i];
+    q.v.y -= G * dt;
+    q.m.position.addScaledVector(q.v, dt);
+    q.life -= dt;
+    if (q.m.position.y < 0.02){ q.m.position.y = 0.02; q.v.set(0, 0, 0); }
+    if (q.life <= 0){
+      scene.remove(q.m);
+      parts.splice(i, 1);
+    }
+  }
+
+  // Kamera sarsıntısı
+  shake = Math.max(0, shake - dt);
+  camera.position.set(
+    camBase.x + (shake > 0 ? (Math.random()-0.5)*0.12 : 0),
+    camBase.y + (shake > 0 ? (Math.random()-0.5)*0.12 : 0),
+    camBase.z);
+  camera.lookAt(lookAt);
+}
+
+let last = performance.now();
+function animate(now){
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  step(dt);
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(animate);
+</script>
+<div id="award" class="ov"><div class="card"><h2>🏆 Kardan Adam Avcısı</h2><p>Kardan adam tamamen yok edildi.</p><button id="cont">Devam et</button></div></div>
+<div id="rate" class="ov"><div class="card"><h2>Oyunu puanla</h2><div id="stars"><button aria-pressed="false">★</button><button aria-pressed="false">★</button><button aria-pressed="false">★</button><button aria-pressed="false">★</button><button aria-pressed="false">★</button></div><p id="avg"></p><button id="send" disabled>Gönder</button></div></div>
+<script>
+(function(){
+  const award = document.getElementById('award');
+  const rate = document.getElementById('rate');
+  const avgEl = document.getElementById('avg');
+  const sendBtn = document.getElementById('send');
+  const stars = [...document.querySelectorAll('#stars button')];
+  let chosen = 0, db = null, done = false;
+  if (window.claude && window.claude.use){
+    window.claude.use('db').then(d => { db = d; showAverage(); }).catch(() => {});
+  }
+  function paint(){
+    stars.forEach((b, i) => b.setAttribute('aria-pressed', String(i < chosen)));
+    sendBtn.disabled = chosen === 0;
+  }
+  stars.forEach((b, i) => b.onclick = () => { chosen = i + 1; paint(); });
+  paint();
+  async function showAverage(){
+    if (!db){ avgEl.textContent = ''; return; }
+    try {
+      const snap = await db.collection('ratings').get();
+      const vals = snap.docs.map(d => (d.data() || {}).stars).filter(n => typeof n === 'number');
+      avgEl.textContent = vals.length
+        ? 'Ortalama: ' + (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1) + ' / 5 (' + vals.length + ' oy)'
+        : 'Henüz puan yok.';
+    } catch (e){ avgEl.textContent = 'Ortalama şu an alınamadı.'; }
+  }
+  sendBtn.onclick = async () => {
+    if (!chosen) return;
+    sendBtn.disabled = true;
+    try { if (db) await db.collection('ratings').add({stars: chosen, at: Date.now()}); } catch (e){}
+    await showAverage();
+    sendBtn.textContent = 'Yeniden başla';
+    sendBtn.disabled = false;
+    sendBtn.onclick = () => location.reload();
+  };
+  document.getElementById('cont').onclick = () => { award.classList.remove('show'); rate.classList.add('show'); };
+  function checkDestroyed(){
+    if (done) return;
+    if (!bodyAlive() && headG.parent !== fig){ done = true; award.classList.add('show'); }
+  }
+  setInterval(checkDestroyed, 300);
+})();
+</script>
+</body>
+</html>
