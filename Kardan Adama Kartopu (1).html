@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kardan Adama Kartopu</title>
+<meta name="claude:search" content="3D snowball throwing game against a snowman built from night photos. Aim by pointer, release to throw. Hits melt the snowman and knock its grass-haired head off.">
+<style>
+:root{color-scheme:dark;--ink:#e6edf3;--muted:#8b98a5;--btn:#17202b;--btnb:#2c3a4a}
+html,body{margin:0;height:100%;background:#0d1117;overflow:hidden;font-family:Georgia,"Times New Roman",serif;color:var(--ink)}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+.top{position:fixed;left:0;right:0;top:env(safe-area-inset-top,0px);padding:16px 18px;pointer-events:none}
+h1{margin:0;font-size:22px;font-weight:600}
+p.hint{margin:6px 0 0;color:var(--muted);font-size:13px;line-height:1.5}
+#stat{color:var(--ink);font-size:15px}
+.bar{position:fixed;left:0;right:0;bottom:env(safe-area-inset-bottom,0px);padding:14px;display:flex;justify-content:center}
+button{font:inherit;font-size:14px;color:var(--ink);background:var(--btn);border:1px solid var(--btnb);border-radius:8px;padding:9px 14px;cursor:pointer}
+button:focus-visible{outline:2px solid #8fb8ff;outline-offset:2px}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>Kardan Adama Kartopu</h1>
+  <p id="stat">Atış 0 · İsabet 0</p>
+  <p class="hint">Nişan al, bırak: kartopu at. Kafası düşene kadar vur.</p>
+</div>
+<div class="bar"><button id="reset">Yeniden başla</button></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const G = 9.8;
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const up = V(0, 1, 0);
+let seed = 7;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d1117);
+scene.fog = new THREE.Fog(0x0d1117, 10, 20);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth/innerHeight, 0.1, 100);
+const camBase = V(0, 1.7, 6.2), lookAt = V(0, 1.3, 0);
+camera.position.copy(camBase);
+camera.lookAt(lookAt);
+
+scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x202830, 0.9));
+const key = new THREE.DirectionalLight(0xfff1dc, 1.6);
+key.position.set(3, 6, 4);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, {left:-3, right:3, top:4, bottom:-1, near:1, far:20});
+key.shadow.camera.updateProjectionMatrix();
+scene.add(key);
+
+// Malzemeler
+const snowMat  = new THREE.MeshStandardMaterial({color:0xf2f6fa, roughness:0.85});
+const grassMats = [0x7fa04a, 0x9bb35a, 0xa8895a, 0x8c7048]
+  .map(c => new THREE.MeshStandardMaterial({color:c, roughness:0.7}));
+const dirtMat  = new THREE.MeshStandardMaterial({color:0x6b5238, roughness:1});
+const darkMat  = new THREE.MeshStandardMaterial({color:0x1a120b, roughness:1});
+const strawMat = new THREE.MeshStandardMaterial({color:0xd8c48e, roughness:0.6});
+const twigMat  = new THREE.MeshStandardMaterial({color:0x6f5a3c, roughness:0.9});
+const cigMat   = new THREE.MeshStandardMaterial({color:0xf5f5f5});
+const emberMat = new THREE.MeshStandardMaterial({color:0xd0402a, emissive:0x601000});
+
+function blob(r, sx, sy, sz, x, y, z, s){
+  const g = new THREE.SphereGeometry(r, 36, 24);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++){
+    const x0 = p.getX(i), y0 = p.getY(i), z0 = p.getZ(i);
+    const n = Math.sin(x0*9 + s)*Math.cos(y0*7 - s*0.7) + Math.sin(z0*11 + y0*5)*0.5;
+    const k = 1 + 0.035*n;
+    p.setXYZ(i, x0*k, y0*k, z0*k);
+  }
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, snowMat);
+  m.scale.set(sx, sy, sz);
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  return m;
+}
+function part(geo, mat, x, y, z){
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  m.castShadow = true;
+  return m;
+}
+function twig(group, a, b, r){
+  const d = new THREE.Vector3().subVectors(b, a);
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r*0.6, r, d.length(), 6), twigMat);
+  m.position.copy(a).add(b).multiplyScalar(0.5);
+  m.quaternion.setFromUnitVectors(up, d.normalize());
+  m.castShadow = true;
+  group.add(m);
+}
+
+// Kardan adam: gövde (bodyG) ve ayrı kafa (headG), kafa düşebilir
+const fig = new THREE.Group();
+scene.add(fig);
+const bodyG = new THREE.Group();
+fig.add(bodyG);
+bodyG.add(blob(0.66, 1.05, 0.82, 0.92, 0, 0.54, 0, 1));
+bodyG.add(blob(0.5, 0.98, 1.0, 0.86, 0, 1.58, 0.02, 2));
+twig(bodyG, V(-0.42, 1.7, 0.05), V(-1.25, 1.95, 0.2), 0.022);
+twig(bodyG, V(-1.25, 1.95, 0.2), V(-1.45, 2.15, 0.3), 0.01);
+twig(bodyG, V(0.45, 1.75, 0.02), V(1.2, 2.0, -0.1), 0.02);
+
+const HEAD_Y = 2.5;
+const headG = new THREE.Group();
+headG.position.set(0, HEAD_Y, 0.03);
+fig.add(headG);
+headG.add(blob(0.42, 0.9, 1.08, 0.95, 0, 0, 0, 4));
+headG.add(part(new THREE.ConeGeometry(0.09, 0.4, 16), snowMat, 0, -0.12, 0.47));
+headG.children[headG.children.length-1].rotation.x = Math.PI/2 + 0.3;
+[[-0.15, 0.06, 0.36], [0.17, 0.1, 0.34]].forEach(([x,y,z]) => {
+  const e = part(new THREE.DodecahedronGeometry(0.075), dirtMat, x, y, z);
+  e.scale.set(1.2, 0.9, 0.5); e.rotation.set(0.3, 0.5, 0.2);
+  headG.add(e);
+});
+headG.add(part(new THREE.BoxGeometry(0.34, 0.07, 0.06), darkMat, 0, -0.32, 0.31));
+for (let i = 0; i < 6; i++){
+  const t = part(new THREE.CylinderGeometry(0.012, 0.012, 0.1, 5), strawMat, -0.13 + i*0.052, -0.36, 0.34);
+  t.rotation.x = -0.2;
+  headG.add(t);
+}
+const cig = new THREE.Group();
+cig.position.set(0.12, -0.35, 0.34);
+cig.rotation.set(-0.25, 0.3, 0);
+const stick = part(new THREE.CylinderGeometry(0.022, 0.022, 0.3, 12), cigMat, 0, 0, 0.15);
+stick.rotation.x = Math.PI/2;
+cig.add(stick, part(new THREE.SphereGeometry(0.02, 8, 6), emberMat, 0, 0, 0));
+headG.add(cig);
+for (let i = 0; i < 90; i++){
+  const phi = rnd() * 1.9, th = rnd() * Math.PI * 2;
+  const dir = V(Math.sin(phi)*Math.cos(th), Math.cos(phi), Math.sin(phi)*Math.sin(th));
+  if (dir.z > 0.55 && rnd() < 0.8) continue;
+  const pos = V(dir.x*0.37, dir.y*0.44, dir.z*0.39);
+  const d = dir.clone().multiplyScalar(0.5).add(V(0, -0.6, 0))
+    .add(V((rnd()-0.5)*0.2, 0, (rnd()-0.5)*0.2)).normalize();
+  const L = 0.35 + rnd() * 0.35;
+  const s = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.011, L, 5), grassMats[i % 4]);
+  s.position.copy(pos).add(d.clone().multiplyScalar(L/2));
+  s.quaternion.setFromUnitVectors(up, d);
+  s.castShadow = true;
+  headG.add(s);
+}
+
+// Çarpışma kutuları: sigara, dişler, burun, gözler, ağız ve her saç tutamı ayrı
+const hitParts = [], residues = [], popped = [], tmpV = new THREE.Vector3();
+headG.children.forEach((c, idx) => {
+  if (idx === 0) return;
+  const g = c.geometry, t = g && g.type, pr = g && g.parameters;
+  let kind = null, r = 0.08;
+  if (c.isGroup){ kind = 'sigara'; r = 0.1; }
+  else if (t === 'ConeGeometry'){ kind = 'burun'; r = 0.12; }
+  else if (t === 'DodecahedronGeometry'){ kind = 'göz'; r = 0.1; }
+  else if (t === 'BoxGeometry'){ kind = 'ağız'; r = 0.18; }
+  else if (t === 'CylinderGeometry'){
+    kind = pr.radiusTop !== pr.radiusBottom ? 'saç' : 'diş';
+    r = kind === 'saç' ? 0.06 : 0.05;
+  }
+  if (kind) hitParts.push({m:c, r, kind, v:null, s:0, rest:false});
+});
+
+// Zemin ve arka duvar
+const ground = new THREE.Mesh(new THREE.CircleGeometry(3.5, 64),
+  new THREE.MeshStandardMaterial({color:0x2a2620, roughness:1}));
+ground.rotation.x = -Math.PI/2;
+ground.receiveShadow = true;
+scene.add(ground);
+for (let i = 0; i < 14; i++){
+  const a = rnd() * Math.PI * 2, rr = 1.6 + rnd() * 1.8;
+  const patch = part(new THREE.SphereGeometry(0.3 + rnd()*0.3, 16, 8), snowMat, Math.cos(a)*rr, 0.05, Math.sin(a)*rr);
+  patch.scale.y = 0.25;
+  patch.castShadow = false;
+  patch.receiveShadow = true;
+  scene.add(patch);
+}
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(14, 6),
+  new THREE.MeshStandardMaterial({color:0x5a2a20, roughness:1}));
+wall.position.set(0, 3, -1.6);
+wall.receiveShadow = true;
+scene.add(wall);
+
+// Nişan işareti (zeminde değil, kardan adamın ön düzleminde)
+const reticle = new THREE.Mesh(new THREE.RingGeometry(0.12, 0.16, 28),
+  new THREE.MeshBasicMaterial({color:0xff6655, transparent:true, opacity:0.85, side:THREE.DoubleSide}));
+reticle.visible = false;
+scene.add(reticle);
+
+// Oyun durumu
+const ballGeo = new THREE.SphereGeometry(0.09, 16, 12);
+const pGeo = new THREE.SphereGeometry(0.03, 6, 4);
+const balls = [], parts = [];
+function popPart(hp, bv){
+  scene.attach(hp.m);
+  hp.v = bv.clone().multiplyScalar(0.2).add(V((rnd()-0.5)*0.8, 0.6 + rnd()*0.8, (rnd()-0.5)*0.4));
+  hp.s = (rnd()-0.5)*8;
+  hp.rest = false;
+  popped.push(hp);
+  hits++;
+  updateStat();
+  burst(hp.m.getWorldPosition(new THREE.Vector3()), 5);
+}
+const aimPlane = new THREE.Plane(V(0, 0, 1), 0);
+const ray = new THREE.Raycaster();
+const aimPt = new THREE.Vector3();
+let throws = 0, hits = 0, bodyHits = 0, headHits = 0;
+let headVel = null, headSpin = 0, respawnAt = 0;
+let lastThrow = -1, time = 0, shake = 0;
+const stat = document.getElementById('stat');
+function updateStat(){ stat.textContent = `Atış ${throws} · İsabet ${hits}`; }
+
+function aimFrom(x, y){
+  ray.setFromCamera(V((x/innerWidth)*2-1, -(y/innerHeight)*2+1, 0), camera);
+  if (!ray.ray.intersectPlane(aimPlane, aimPt)) return false;
+  aimPt.y = THREE.MathUtils.clamp(aimPt.y, 0.2, 3.0);
+  return true;
+}
+function showReticle(x, y){
+  if (aimFrom(x, y)){
+    reticle.position.set(aimPt.x, aimPt.y, 0.45);
+    reticle.visible = true;
+  } else reticle.visible = false;
+}
+
+function throwAt(x, y){
+  if (time - lastThrow < 0.35 || !aimFrom(x, y)) return;
+  lastThrow = time;
+  const T = aimPt.clone();
+  T.x += (rnd() - 0.5) * 0.25;
+  T.y += (rnd() - 0.5) * 0.25;
+  const S = V(0, 1.1, 5.5), t = 0.8;
+  const v = T.clone().sub(S).multiplyScalar(1/t);
+  v.y += 0.5 * G * t;
+  const m = new THREE.Mesh(ballGeo, snowMat);
+  m.position.copy(S);
+  m.castShadow = true;
+  scene.add(m);
+  balls.push({m, v, age:0});
+  throws++;
+  updateStat();
+}
+
+function burst(p, n){
+  for (let i = 0; i < n; i++){
+    const m = new THREE.Mesh(pGeo, snowMat);
+    m.position.copy(p);
+    scene.add(m);
+    parts.push({m, v:V((rnd()-0.5)*3, rnd()*3, (rnd()-0.5)*3), life:0.8});
+  }
+}
+
+function popHead(){
+  headVel = V((rnd()-0.5)*0.5, 1.4, 0.6);
+  headSpin = (rnd() - 0.5) * 2;
+}
+
+function applyMelt(){
+  const melt = Math.min(bodyHits, 15) * 0.02;
+  bodyG.scale.set(1 + melt*0.5, 1 - melt, 1 + melt*0.5);
+  if (!headVel && respawnAt === 0) headG.position.y = HEAD_Y * (1 - melt);
+}
+
+function resetAll(){
+  for (const b of balls) scene.remove(b.m);
+  for (const p of parts) scene.remove(p.m);
+  balls.length = 0; parts.length = 0;
+  throws = hits = bodyHits = headHits = 0;
+  headVel = null; respawnAt = 0;
+  headG.position.set(0, HEAD_Y, 0.03);
+  headG.rotation.set(0, 0, 0);
+  bodyG.scale.set(1, 1, 1);
+  updateStat();
+}
+
+// Girdi
+const cv = renderer.domElement;
+let pressed = false;
+cv.addEventListener('pointerdown', e => { pressed = true; cv.setPointerCapture(e.pointerId); showReticle(e.clientX, e.clientY); });
+cv.addEventListener('pointermove', e => { showReticle(e.clientX, e.clientY); });
+cv.addEventListener('pointerup', e => {
+  if (pressed) throwAt(e.clientX, e.clientY);
+  pressed = false;
+  reticle.visible = false;
+});
+cv.addEventListener('pointercancel', () => { pressed = false; reticle.visible = false; });
+document.getElementById('reset').onclick = () => location.reload();
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// Çarpışma: kafa havada değilse ve kafa yerde yatıyorsa ayrı kontrol
+function registerHit(p, kind){
+  hits++;
+  updateStat();
+  burst(p, 12);
+  shake = 0.12;
+  if (kind === 'head'){
+    headHits++;
+    if (headHits >= 8 && !headVel && respawnAt === 0) popHead();
+  } else if (kind === 'body'){
+    bodyHits++;
+    applyMelt();
+  }
+}
+
+function step(dt){
+  time += dt;
+
+  // Kartopları
+  for (let i = balls.length - 1; i >= 0; i--){
+    const b = balls[i], p = b.m.position;
+    b.v.y -= G * dt;
+    p.addScaledVector(b.v, dt);
+    b.age += dt;
+    let done = false, kind = null;
+    for (let k = hitParts.length - 1; k >= 0 && !kind; k--){
+      const hp = hitParts[k];
+      hp.m.getWorldPosition(tmpV);
+      if (tmpV.distanceTo(p) < hp.r + 0.09){
+        popPart(hp, b.v);
+        hitParts.splice(k, 1);
+        kind = 'part'; done = true;
+      }
+    }
+    if (!done && headVel === null && respawnAt === 0){
+      headG.getWorldPosition(tmpV);
+      if (tmpV.distanceTo(p) < 0.5){ kind = 'head'; done = true; }
+    }
+    if (!done && p.y > 0.1 && p.y < 2.1 && Math.hypot(p.x, p.z) < 0.62 && p.z < 0.8){
+      kind = 'body'; done = true;
+    }
+    if (!done && respawnAt > 0 && p.y < 0.6 &&
+        Math.hypot(p.x - headG.position.x, p.z - headG.position.z) < 0.5){
+      kind = 'head'; done = true;
+    }
+    if (kind && kind !== 'part') registerHit(p.clone(), kind);
+    if (!done && (p.y <= 0.05 || b.age > 3)){ done = true; }
+    if (done){
+      // Kartopu çarptığı yerde kalıntı olarak kalır
+      if (p.y < 0.05) p.y = 0.05;
+      if (!kind) burst(V(p.x, 0.05, p.z), 6);
+      b.m.scale.y = 0.6;
+      residues.push(b.m);
+      if (residues.length > 150) scene.remove(residues.shift());
+      balls.splice(i, 1);
+    }
+  }
+
+  // Düşen kafa
+  if (headVel){
+    headVel.y -= G * dt;
+    headG.position.addScaledVector(headVel, dt);
+    headG.rotation.z += headSpin * dt;
+    headG.rotation.x += headSpin * 0.5 * dt;
+    if (headG.position.y <= 0.15){
+      headG.position.y = 0.15;
+      headVel = null;
+      respawnAt = time + 3;
+      burst(V(headG.position.x, 0.1, headG.position.z), 14);
+    }
+  }
+  if (respawnAt > 0 && time >= respawnAt){
+    respawnAt = 0;
+    headHits = 0;
+    headG.position.set(0, HEAD_Y * (1 - Math.min(bodyHits, 15)*0.02), 0.03);
+    headG.rotation.set(0, 0, 0);
+  }
+
+  // Kopan sigara, diş ve saç parçaları yere düşer
+  for (const q of popped){
+    if (q.rest) continue;
+    q.v.y -= G * dt;
+    q.m.position.addScaledVector(q.v, dt);
+    q.m.rotation.x += q.s * dt;
+    q.m.rotation.z += q.s * 0.6 * dt;
+    if (q.m.position.y <= 0.03){ q.m.position.y = 0.03; q.v.set(0, 0, 0); q.rest = true; }
+  }
+
+  // Parçacıklar
+  for (let i = parts.length - 1; i >= 0; i--){
+    const q = parts[i];
+    q.v.y -= G * dt;
+    q.m.position.addScaledVector(q.v, dt);
+    q.life -= dt;
+    if (q.m.position.y < 0.02){ q.m.position.y = 0.02; q.v.set(0, 0, 0); }
+    if (q.life <= 0){
+      scene.remove(q.m);
+      parts.splice(i, 1);
+    }
+  }
+
+  // Kamera sarsıntısı
+  shake = Math.max(0, shake - dt);
+  camera.position.set(
+    camBase.x + (shake > 0 ? (Math.random()-0.5)*0.12 : 0),
+    camBase.y + (shake > 0 ? (Math.random()-0.5)*0.12 : 0),
+    camBase.z);
+  camera.lookAt(lookAt);
+}
+
+let last = performance.now();
+function animate(now){
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  step(dt);
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
